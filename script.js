@@ -10,7 +10,7 @@ const CARS = [{ n: 'Мала', ty: 1, col: [60, 140, 220], acc: 1.3, w: 1.65, l:
   { n: 'Пікап', ty: 14, col: [70, 75, 80], acc: .9, w: 2, l: 5.3, wb: 3.2, st: .5, fuel: 80, cons: 1.7, ch: 1.55 },
   { n: 'Класика', ty: 19, col: [200, 190, 160], acc: .75, w: 1.62, l: 4.1, wb: 2.45, st: .65, fuel: 39, cons: .9, ch: 1.15 }];
 const CARS0 = CARS.map(q => q.col);
-Object.assign(S, { car: CARS[1], fuel: 50, high: false, dazzle: 0, nextAmb: 50, nextJ: 15, nextP: 1, ambSp: 0, lim: 50 });
+Object.assign(S, { car: CARS[1], fuel: 50, high: false, dazzle: 0, nextAmb: 50, nextJ: 60, nextP: 1, ambSp: 0, lim: 50 });
 Object.assign(S, { view: 0, dmg: 0, season: 0, revT: -99, nextAcc: 100, nextBrk: 70, nextPol: 140, pol: null, lastFine: 0, lph: false, k0: null });
 const trams = [], birds = [], STAT = []; let TP = [];
 const TUN0 = 22, TUN1 = 98;
@@ -213,6 +213,21 @@ function crashCar(c) {
   c.cr = true; c.v = 0; c.brake = false;
   if (towable(c)) wreck(c, 'crash'); else c.crt = 9;
 }
+/* v15: торкання двох ботів рідко стає справжнім ДТП — зазвичай один просто зупиняється й пропускає */
+function aiContact(a, b) {
+  const near = Math.hypot(a.x - S.x, a.y - S.y);
+  if (S.time > (S.nextAiCrash || 90) && near > 40 && near < 150 && !a.twk && !b.twk && !a.cr && !b.cr && !S.jam && a.v + b.v > 6 && !cars.some(c => c.cr || c.twk)) {
+    S.nextAiCrash = S.time + 200 + Math.random() * 160; crashCar(a); crashCar(b); burst((a.x + b.x) / 2, (a.y + b.y) / 2, 22); thud(); return;
+  }
+  const sees = (p, q) => (q.x - p.x) * Math.sin(p.h) + (q.y - p.y) * Math.cos(p.h);
+  let y, w;                                                  /* y — поступається, w — проїжджає */
+  if (a.cr || a.twk) { y = b; w = a; } else if (b.cr || b.twk) { y = a; w = b; }
+  else { const d = sees(a, b) - sees(b, a); y = d > .5 || d >= -.5 && a.v <= b.v ? a : b; w = y === a ? b : a; }      /* поступається той, хто бачить іншого попереду */
+  if (y.pass === w && S.time < y.passT) return;
+  if (y.cr || y.twk) return;
+  if (w.pass === y && S.time < w.passT) return;
+  y.hold = S.time + 1.2; y.v = 0; y.pass = w; y.passT = S.time + 3;
+}
 /* розбите / зламане авто: пошкодження, аварійка, капот, водій, виклик евакуатора */
 function wreck(c, kind) {
   c.cr = true; c.v = 0; c.brake = false; c.crt = 1e9; c.kind = kind; c.twd = false; c.lift = 0; c.ld = false; c.zo = 0;
@@ -222,7 +237,7 @@ function wreck(c, kind) {
   c.hz = kind === 'broke'; c.hzAt = S.time + (kind === 'broke' ? 0 : .8 + Math.random() * 1.6);
   c.drv = false; c.drvGone = false; c.drvAt = S.time + (kind === 'broke' ? 0 : 2.5 + Math.random() * 3);
   c.dcol = ['#e0b040', '#4aa0d8', '#d86a6a', '#7ac07a', '#c0c0c8'][Math.random() * 5 | 0];
-  c.towAt = S.time + (kind === 'broke' ? 16 : 9) + Math.random() * 9;
+  c.towAt = S.time + (kind === 'broke' ? 16 : 9) + Math.random() * 9; c.since = S.time; c.selfAt = undefined;
   if (S.jam && c.axis === S.jam.ax && (c.axis === 'v' ? c.ni : c.nj) === S.jam.idx) c.jw = 1;
 }
 function wreckStep(c, dt) {
@@ -232,40 +247,62 @@ function wreckStep(c, dt) {
   if (!c.drv && !c.drvGone && t > c.drvAt) c.drv = true;
   if ((brk || c.dmg > 40) && Math.random() < dt * (brk ? 4 : 4 + c.dmg / 12))
     emit({ k: brk ? 'sw' : 'sk', x: c.x + fx * c.l * .3 + rnd(-.25, .25), y: c.y + fy * c.l * .3 + rnd(-.25, .25), z: 1 + rnd(0, .15), vx: rnd(-.2, .35), vy: rnd(-.2, .35), vz: rnd(.7, 1.3), l: 2.6, m: 2.6 });
-  if (!c.twd && t > c.towAt && Math.hypot(c.x - S.x, c.y - S.y) < 200) { c.twd = true; spawnTow(c); }
+  if (c.selfAt !== undefined && t > c.selfAt) { driveOff(c); return; }
+  /* евакуатор — лише один на всю дорогу, і після нього є пауза */
+  if (!c.twd && t > c.towAt && t > (S.nextTow || 0) && Math.hypot(c.x - S.x, c.y - S.y) < 200 && !cars.some(o => o.twk)) { if (spawnTow(c)) { c.twd = true; S.nextTow = t + 60; } else c.towAt = t + 4; }
+  if (!brk && !c.twd && t - c.since > 55) c.selfAt = t;
+}
+/* легко пошкоджене авто само звільняє дорогу: з вм'ятинами й аварійкою їде далі */
+function driveOff(c) {
+  c.cr = false; c.kind = undefined; c.selfAt = undefined; c.drv = false; c.hood = false; c.hz = true; c.crt = 1e9; c.stk = 0; c.v = 0;
+  c.dmg = Math.min(c.dmg, 40); c.cv = Math.min(c.cv || TY[c.ty].v, 8) || 8; c.agg = false; c.passAll = S.time + 4;
+  if (c.mode === 'lane') { c.h = c.axis === 'v' ? (c.dir > 0 ? 0 : PI) : (c.dir > 0 ? PI / 2 : -PI / 2); c.tL = undefined; }
 }
 /* евакуатор їде зустрічною смугою, зупиняється поруч, кран піднімає авто на платформу */
 function spawnTow(w) {
   const ax = w.axis, v_ = ax === 'v', dir = -w.dir, idx = v_ ? w.ni : w.nj, T = TY[22];
-  const wa = v_ ? w.y : w.x, pa = wa - dir * 115, Lt = laneOf(ax, dir, idx, 0);
+  const wa = v_ ? w.y : w.x, Lt = laneOf(ax, dir, idx, 0);
+  let pa = null;                                         /* евакуатор з'являється лише там, де його не видно */
+  for (let d = 110; d <= 330 && pa === null; d += 10) { const q = wa - dir * d, x = v_ ? Lt : q, y = v_ ? q : Lt; if (spawnOk(x, y) && clearSpot(x, y, 12)) pa = q; }
+  if (pa === null) return false;
   const nx = dir > 0 ? Math.ceil(pa / B) : Math.floor(pa / B);
   const c = { ty: 22, twk: 1, cyc: false, sbus: false, w: T.w, l: T.l, col: [236, 130, 20], cv: 12, x: v_ ? Lt : pa, y: v_ ? pa : Lt, h: v_ ? (dir > 0 ? 0 : PI) : (dir > 0 ? PI / 2 : -PI / 2), v: 8, axis: ax, dir, L: Lt, ni: v_ ? idx : nx, nj: v_ ? nx : idx, mode: 'lane', plan: 's', go: false, wt: 0, ln: 0, wr: w, st: 'come', crt: 1e9, age: 0 };
   w.tk = c; cars.push(c);
   if (can('towT', 25)) toast('🚛 Евакуатор їде до місця ДТП', 'ok');
+  return true;
 }
+const clearSpot = (x, y, r) => !cars.some(o => Math.hypot(o.x - x, o.y - y) < r);
 function towStep(c, dt, veh) {
-  const w = c.wr, ax = c.axis, d = c.dir, v_ = ax === 'v'; c.age += dt; c.crt = 1e9;
+  const w = c.wr, ax = c.axis, d = c.dir, v_ = ax === 'v'; c.age += dt; if (c.crt >= 0) c.crt = 1e9;
   if (w && w.gone && c.st !== 'leave') { c.wr = null; c.st = 'leave'; c.lv = 99; }
   let al = v_ ? c.y : c.x, la = v_ ? c.x : c.y;
   const fx = Math.sin(c.h), fy = Math.cos(c.h), rx = Math.cos(c.h), ry = -Math.sin(c.h), sm = q => q * q * (3 - 2 * q);
-  const lead = vt0 => { let vt = vt0; if (c.ign > 0) return vt; for (const o of veh) { if (o === c || o === c.wr) continue; const dx = o.x - c.x, dy = o.y - c.y, f = dx * fx + dy * fy, r = dx * rx + dy * ry; if (f > 0 && f < 32 + c.v * 1.2 && Math.abs(r) < 2.6) vt = Math.min(vt, Math.max(0, f - (c.l + (o.l || 1)) / 2 - 2.5) * .8); } return vt; };
+  const lead = vt0 => {
+    let vt = vt0; c.block = null;
+    for (const o of veh) { if (o === c || o === c.wr || o.pass === c && S.time < o.passT) continue; const dx = o.x - c.x, dy = o.y - c.y, f = dx * fx + dy * fy, r = dx * rx + dy * ry; if (f > 0 && f < 32 + c.v * 1.2 && Math.abs(r) < ((o.w || 1) + c.w) / 2 + .4) { const q = Math.max(0, f - (c.l + (o.l || 1)) / 2 - 2) * .8; if (q < vt) { vt = q; c.block = o; } } }
+    const ds = (v_ ? (c.nj * B - c.y) * d : (c.ni * B - c.x) * d) - (slOf(c.ni, c.nj, ax) + c.l / 2 + .5), rl = rule(c.ni, c.nj, ax);        /* на червоний чекає, як усі */
+    if ((rl === 'light' || rl === 'reg') && ds > -.5 && ds < 40 && lightSt(c.ni, c.nj, ax) === 'r') vt = Math.min(vt, Math.sqrt(7 * Math.max(0, ds)));
+    return vt;
+  };
   const accel = vt => { c.v += Math.max(-7 * dt, Math.min(2.4 * dt, vt - c.v)); c.brake = vt < c.v - .3; };
   const place = (a, l) => { if (v_) { c.y = a; c.x = l; } else { c.x = a; c.y = l; } };
   if (c.st === 'come' && w) {
     const wa = v_ ? w.y : w.x, wl = v_ ? w.x : w.y, sg = Math.sign(c.L - wl) || 1, tl = wl + sg * 3.3, ta = wa + 1.15 * d, rem = (ta - al) * d;
     let vt = lead(c.cv); vt = Math.min(vt, Math.sqrt(6 * Math.max(0, rem)) + .3); if (rem < 10) vt = Math.min(vt, Math.max(1.3, rem * .6));
     accel(vt);
-    c.stuck = c.v < .3 && rem > 1 ? (c.stuck || 0) + dt : 0; c.ign = c.stuck > 14 ? 4 : Math.max(0, (c.ign || 0) - dt);
+    c.stuck = c.v < .3 && rem > 1 ? (c.stuck || 0) + dt : 0;
+    const bl_ = c.block; if (c.stuck > 8 && bl_ && cars.includes(bl_) && !bl_.cr && unseen(bl_.x, bl_.y)) bl_.crt = -1;      /* затор, якого не видно, прибираємо */
     al += d * Math.min(c.v * dt, Math.max(0, rem));
     const k = Math.max(0, Math.min(1, (45 - rem) / 30)); la = c.L + (tl - c.L) * sm(k); place(al, la);
     if (rem <= .05) { c.v = 0; c.st = 'park'; c.sT = 0; c.tlat = la; }
-    if (c.age > 120) { w.twd = false; w.towAt = S.time + 8; c.crt = -1; }
+    if (c.age > 90 || c.stuck > 20) { c.wr = null; c.st = 'leave'; c.lv = 99; c.tlat = c.L; w.twd = false; w.towAt = S.time + 30; if (w.kind === 'crash') w.selfAt = S.time + 6; }      /* не доїхав: розвертаємо виклик */
   } else if (c.st === 'park') {
     c.v = 0; c.brake = true; c.sT += dt;
     if (!w) c.st = 'leave';
     else if (c.sT > 1.4) {
       c.st = 'lift'; c.lp = 0; w.lift = 1; w.sx = w.x; w.sy = w.y; w.sh = w.h; w.drv = false; w.drvGone = true; w.hz = false; w.hood = false;
       w.th = c.h + (Math.abs(angd(w.h, c.h)) > PI / 2 ? PI : 0);
+      for (const o of cars) if (o !== w && o.kind === 'crash' && !o.ld && Math.hypot(o.x - w.x, o.y - w.y) < 25) { o.twd = true; o.selfAt = S.time + 9; }   /* другий учасник ДТП їде сам */
       if (w.jw && S.jam) S.jam.until = Math.min(S.jam.until, S.time + 10);
       if (can('towL', 20)) toast('🚛 Евакуатор вантажить авто — рух скоро відновиться', 'ok');
     }
@@ -276,6 +313,7 @@ function towStep(c, dt, veh) {
     w.zo = 2.6 * up * (1 - dn) + .85 * dn; w.x = w.sx + (bx_ - w.sx) * sw; w.y = w.sy + (by_ - w.sy) * sw; w.h = w.sh + angd(w.th, w.sh) * sw;
     if (u >= 1) { w.ld = true; w.lift = 0; w.zo = .85; c.st = 'leave'; c.lv = 0; c.brake = false; }
   } else {
+    c.stuck = c.v < .3 ? (c.stuck || 0) + dt : 0; if (c.stuck > 25 && unseen(c.x, c.y)) c.crt = -1;
     accel(lead(c.cv + 2)); c.lv = (c.lv || 0) + c.v * dt; al += d * c.v * dt;
     const k = Math.max(0, 1 - c.lv / 25), tl2 = c.tlat === undefined ? c.L : c.tlat; la = c.L + (tl2 - c.L) * sm(k); place(al, la);
     if (w && w.ld) { w.x = c.x - Math.sin(c.h) * 1.15; w.y = c.y - Math.cos(c.h) * 1.15; w.h = w.th; w.zo = .85; }
@@ -284,11 +322,12 @@ function towStep(c, dt, veh) {
 }
 /* зламане авто (не ДТП): аварійка, капот, водій */
 function spawnBreak() {
-  const r = roadAhead(150); if (!r) return false; const { ax, dir, idx, p } = r;
+  if (cars.some(c => c.cr || c.twk)) return false;
+  const r = roadAhead(AHEAD + 8); if (!r) return false; const { ax, dir, idx, p } = r;
   const L0 = laneOf(ax, dir, idx, 1) + .7 * (ax === 'v' ? dir : -dir), x = ax === 'v' ? L0 : p, y = ax === 'v' ? p : L0;
   if (cars.some(o => Math.hypot(o.x - x, o.y - y) < 16)) return false;
   const c = mkCar(rnd_([0, 1, 12, 13, 15, 17, 18, 19]), x, y, ax === 'v' ? (dir > 0 ? 0 : PI) : (dir > 0 ? PI / 2 : -PI / 2), { cr: true });
-  wreck(c, 'broke'); toast('🔧 Попереду зламане авто з аварійкою. Об’їдь із лівим поворотником (Q)'); return true;
+  wreck(c, 'broke'); c.say = ['🔧 Попереду зламане авто з аварійкою. Об’їдь із лівим поворотником (Q)']; return true;
 }
 /* вм'ятини, подряпини, зім'ятий передок */
 function dentsDraw(c, T, col, s, co) {
@@ -341,15 +380,23 @@ function towItems(c, mini) {
 }
 
 /* ---------- ШІ транспорт ---------- */
-function newCar(first) {
-  for (let t = 0; t < 14; t++) {
+/* v15: чи точка поза полем зору гравця. Машини малюються до 260 м (у дзеркалах — до 150 м),
+   тому з'являтися й зникати вони можуть лише далі: попереду від 272 м, позаду від 165 м. */
+const AHEAD = 272, BEHIND = 165;
+function unseen(x, y) { const dx = x - S.x, dy = y - S.y, f = dx * Math.sin(S.h) + dy * Math.cos(S.h); return Math.hypot(dx, dy) > (f > -8 ? AHEAD : BEHIND); }
+const filling = () => S.time < (S.fillT || 0);      /* перші пів секунди після старту чи телепорту: сцену ще не показано */
+/* під час заповнення сцени не ставимо авто впритул і в смугу гравця прямо перед ним */
+function fillOk(x, y) { const dx = x - S.x, dy = y - S.y, f = dx * Math.sin(S.h) + dy * Math.cos(S.h), r = dx * Math.cos(S.h) - dy * Math.sin(S.h); return Math.hypot(dx, dy) > 40 && !(f > 0 && f < 70 && Math.abs(r) < 4); }
+const spawnOk = (x, y) => filling() ? fillOk(x, y) : unseen(x, y) && Math.hypot(x - S.x, y - S.y) < 336;
+function newCar() {
+  for (let t = 0; t < 20; t++) {
     const ax = Math.random() < .5 ? 'v' : 'h', dir = Math.random() < .5 ? 1 : -1;
-    const p = (ax === 'v' ? S.y : S.x) + (Math.random() < .5 ? -1 : 1) * ((first ? 40 : 140) + Math.random() * 120);
+    const p = (ax === 'v' ? S.y : S.x) + (Math.random() < .5 ? -1 : 1) * (filling() ? 40 + Math.random() * 240 : BEHIND + Math.random() * 170);
     let idx = Math.round((ax === 'v' ? S.x : S.y) / B) + ((Math.random() * 5 | 0) - 2); const m = ((p % B) + B) % B;
     if (Math.random() < .6) { const c0 = Math.round((ax === 'v' ? S.x : S.y) / B); for (let d = -2; d <= 2; d++) if (isAv(ax, c0 + d)) { idx = c0 + d; break; } }
     if (Math.min(m, B - m) < 30) continue;
     const av = isAv(ax, idx), cyc = Math.random() < (av ? .03 : .07), ln = av && !cyc ? (Math.random() < .5 ? 0 : 1) : 1, L = laneOf(ax, dir, idx, ln) + (cyc ? (ax === 'v' ? (dir > 0 ? 2.2 : -2.2) : (dir > 0 ? -2.2 : 2.2)) : 0), x = ax === 'v' ? L : p, y = ax === 'v' ? p : L;
-    if (Math.hypot(x - S.x, y - S.y) < 40) continue;
+    if (!spawnOk(x, y)) continue;
     if (cars.some(o => Math.hypot(o.x - x, o.y - y) < (av ? 11 : 16))) continue;
     const ty = cyc ? (Math.random() < .4 ? 11 : 10) : Math.random() < .06 ? 9 : TPICK[Math.random() * TPICK.length | 0], T = TY[ty];
     const nx = dir > 0 ? Math.ceil(p / B) : Math.floor(p / B);
@@ -387,15 +434,16 @@ function roadAhead(d) {
   return Math.min(m, B - m) < 30 ? null : { ax, dir, idx, p };
 }
 function spawnAccident() {
-  const r = roadAhead(170); if (!r) return false; const { ax, dir, idx, p } = r, L = laneOf(ax, dir, idx), nx = dir > 0 ? Math.ceil(p / B) : Math.floor(p / B);
+  if (cars.some(c => c.cr || c.twk)) return false;          /* не більше однієї аварії одночасно */
+  const r = roadAhead(AHEAD + 8); if (!r) return false; const { ax, dir, idx, p } = r, L = laneOf(ax, dir, idx), nx = dir > 0 ? Math.ceil(p / B) : Math.floor(p / B);
   const mk = (q, ty) => { const pp = p + dir * q, x = ax === 'v' ? L : pp, y = ax === 'v' ? pp : L; return { ty, w: TY[ty].w, l: TY[ty].l, col: COLS[Math.random() * COLS.length | 0], cv: 0, x, y, h: (ax === 'v' ? (dir > 0 ? 0 : PI) : (dir > 0 ? PI / 2 : -PI / 2)) + (Math.random() - .5) * .7, v: 0, axis: ax, dir, L, ni: ax === 'v' ? idx : nx, nj: ax === 'v' ? nx : idx, mode: 'lane', plan: 's', go: false, wt: 0, cr: true, crt: 60, ln: 1 }; };
-  { const a1 = mk(0, 0), a2 = mk(6, 2); wreck(a1, 'crash'); wreck(a2, 'crash'); cars.push(a1, a2); } toast('🚧 ДТП попереду! Об’їдь із лівим поворотником (Q)', 'bad'); return true;
+  { const a1 = mk(0, 0), a2 = mk(6, 2); if (!clearSpot(a1.x, a1.y, 16)) return false; wreck(a1, 'crash'); wreck(a2, 'crash'); a1.say = ['🚧 ДТП попереду! Об’їдь із лівим поворотником (Q)', 'bad']; cars.push(a1, a2); } return true;
 }
 function spawnPol() {
-  const r = roadAhead(95); if (!r) return false; const { ax, dir, idx, p } = r, off = (isAv(ax, idx) ? RA : RW) + .8;
+  const r = roadAhead(AHEAD + 4); if (!r) return false; const { ax, dir, idx, p } = r, off = (isAv(ax, idx) ? RA : RW) + .8;
   const x = ax === 'v' ? idx * B + dir * off : p, y = ax === 'v' ? p : idx * B - dir * off, h = ax === 'v' ? (dir > 0 ? 0 : PI) : (dir > 0 ? PI / 2 : -PI / 2);
   S.pol = { x, y, done: false, car: { ty: 7, w: 1.85, l: 4.6, col: [235, 235, 240], x: ax === 'v' ? x - dir * 1.8 : x - dir * 6, y: ax === 'v' ? y - dir * 6 : y + dir * 1.8, h, brake: false, dmg: 0 } };
-  toast('👮 Поліцейський вимагає зупинитись жезлом!', 'bad'); return true;
+  return true;
 }
 function extra2(dt, sp) {
   const fx = Math.sin(S.h), fy = Math.cos(S.h), me = PL();
@@ -410,7 +458,7 @@ function extra2(dt, sp) {
     break;
   }
   const cj = Math.round(S.y / B);
-  if (trams.length < 2 && can('tsp', 6)) for (let j = cj - 2; j <= cj + 2; j++) if (hs(j, 0, 30) > .72) { const dir = Math.random() < .5 ? 1 : -1; trams.push({ x: S.x - dir * 220, y: j * B, dir, v: 0, st: 0 }); break; }
+  if (trams.length < 2 && can('tsp', 6)) for (let j = cj - 2; j <= cj + 2; j++) if (hs(j, 0, 30) > .72) { const dir = Math.random() < .5 ? 1 : -1; trams.push({ x: S.x - dir * (AHEAD + 8), y: j * B, dir, v: 0, st: 0 }); break; }
   TP = [];
   for (let n = trams.length - 1; n >= 0; n--) {
     const t = trams[n]; let tv = 8;
@@ -421,15 +469,17 @@ function extra2(dt, sp) {
     for (let k = 0; k < 5; k++) TP.push({ x: t.x - t.dir * k * 4.2, y: t.y, h: t.dir > 0 ? PI / 2 : -PI / 2, l: 4.4, w: 2.4, v: t.v });
   }
   for (const p of TP) if (hit(me, p) && can('tr2', 2)) { S.speed = 0; S.shake = 1; S.flash = 1; burst(S.x, S.y, 30); thud(); hurt(35); fine(40, 'Зіткнення з трамваєм!'); showQuiz('tram', true); break; }
-  if (S.time > S.nextAcc && sp > 5 && onRoad(S.x, S.y)) S.nextAcc = spawnAccident() ? S.time + 110 + Math.random() * 60 : S.time + 4;
-  if (!EX && S.time > S.nextBrk && sp > 5 && onRoad(S.x, S.y)) S.nextBrk = spawnBreak() ? S.time + 130 + Math.random() * 70 : S.time + 4;
+  if (S.time > S.nextAcc && sp > 5 && onRoad(S.x, S.y)) S.nextAcc = spawnAccident() ? S.time + 220 + Math.random() * 120 : S.time + 4;
+  if (!EX && S.time > S.nextBrk && sp > 5 && onRoad(S.x, S.y)) S.nextBrk = spawnBreak() ? S.time + 240 + Math.random() * 140 : S.time + 4;
   if (S.time > S.nextPol && sp > 5 && onRoad(S.x, S.y) && !S.pol) S.nextPol = spawnPol() ? S.time + 150 + Math.random() * 60 : S.time + 4;
   if (S.pol) {
     const p = S.pol, dx = p.x - S.x, dy = p.y - S.y, f = dx * fx + dy * fy, d = Math.hypot(dx, dy);
+    if (!p.said && d < 95) { p.said = true; toast('👮 Поліцейський вимагає зупинитись жезлом!', 'bad'); }
     if (!p.done && d < 16 && sp < 1.5) { p.done = true; setTimeout(polCheck, 500); }
     else if (!p.done && f < -6 && sp > 3) { fine(30, 'Не виконав вимогу поліцейського!'); S.pol = null; }
-    else if ((p.done && d > 40) || d > 300) S.pol = null;
+    else if ((p.done && d > 40 && unseen(p.x, p.y)) || d > 340) S.pol = null;
   }
+  for (const c of cars) if (c.say && Math.hypot(c.x - S.x, c.y - S.y) < 110) { toast(c.say[0], c.say[1]); c.say = null; }
   for (const c of cars) if (c.cyc) { const dx = c.x - S.x, dy = c.y - S.y, f = dx * fx + dy * fy, r = dx * Math.cos(S.h) - dy * Math.sin(S.h); if (Math.abs(f) < 3 && Math.abs(r) < 1.6 && sp > 10 && can('cy', 3)) fine(10, 'Надто близько до велосипедиста чи самоката!'); }
   for (let k = 0; k < 14 && birds.length < 12; k++) { const i = Math.round(S.x / B) + (Math.random() * 3 | 0) - 1, sd = Math.random() < .5 ? 1 : -1, bx = i * B + sd * (RW + 3 + Math.random() * 4), by = S.y + (Math.random() - .5) * 120; if (isWater(Math.floor(bx / B), Math.floor(by / B))) continue; birds.push({ x: bx, y: by, z: .1, fl: false, vx: 0, vy: 0, vz: 0 }); }
   for (let i = birds.length - 1; i >= 0; i--) { const b = birds[i]; if (!b.fl && Math.hypot(b.x - S.x, b.y - S.y) < 11) { b.fl = true; b.vx = (Math.random() - .5) * 6; b.vy = (Math.random() - .5) * 6; b.vz = 3 + Math.random() * 3; } if (b.fl) { b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt; } if (b.z > 14 || Math.hypot(b.x - S.x, b.y - S.y) > 150) birds.splice(i, 1); }
@@ -460,21 +510,25 @@ function spawnPed() {
   const hd = q * PI / 2, dx = Math.sin(hd), dy = Math.cos(hd), rx = Math.cos(hd), ry = -Math.sin(hd), ax = Math.abs(dx) > .5 ? 'h' : 'v', rl = rule(i, j, ax);
   if ((rl === 'light' || rl === 'reg') && lightSt(i, j, ax) !== 'r') return;
   const a = crossW(i, j, ax) + 3.75, aw = armW(i, j, ax) + 1.3, px = i * B - dx * a, py = j * B - dy * a, sd = Math.random() < .5 ? 1 : -1, r = Math.random(), kind = r < .2 ? 1 : r < .3 ? 2 : r < .4 ? 4 : 0;
-  if (Math.hypot(px - S.x, py - S.y) > 130) return;
+  const qx = px - S.x, qy = py - S.y, qd = Math.hypot(qx, qy), front = qx * Math.sin(S.h) + qy * Math.cos(S.h) > -8;
+  if (qd > 220 || !(filling() ? qd > 30 : qd > (front ? 120 : 60))) return;          /* не «з нічого» поруч із гравцем */
   peds.push({ x: px + rx * aw * sd, y: py + ry * aw * sd, tx: px - rx * aw * sd, ty: py - ry * aw * sd, k: kind, sp: [1.3, 1.9, .9, 3.5, 1][kind], col: ['#c0392b', '#2980b9', '#27ae60', '#f1c40f', '#8e44ad', '#ecf0f1'][Math.random() * 6 | 0], ph: Math.random() * 6, cw: true });
 }
+/* v16: пішохід чи собака спершу чекає біля краю дороги далеко попереду (його видно заздалегідь),
+   а вибігає лише тоді, коли ти під'їжджаєш і ще встигаєш загальмувати */
 function jay(dog) {
-  const i = Math.round(S.x / B), j = Math.round(S.y / B), dxz = Math.abs(S.x - i * B), dyz = Math.abs(S.y - j * B);
-  const wv = rwV(i), wh = rwH(j); if (dxz < wv === dyz < wh) return;
-  const f = 30 + Math.random() * 30, px = S.x + Math.sin(S.h) * f, py = S.y + Math.cos(S.h) * f, sd = Math.random() < .5 ? 1 : -1, kid = false;
-  let p;
-  if (dxz < wv) { const m = ((py % B) + B) % B; if (Math.min(m, B - m) < RA + 8) return; p = { x: i * B + sd * (wv + 1), y: py, tx: i * B - sd * (wv + 1), ty: py }; }
-  else { const m = ((px % B) + B) % B; if (Math.min(m, B - m) < RA + 8) return; p = { x: px, y: j * B + sd * (wh + 1), tx: px, ty: j * B - sd * (wh + 1) }; }
-  Object.assign(p, dog ? { k: 3, sp: 3.5, col: '#8a5a2b', ph: 0, cw: false } : { k: kid ? 1 : 0, sp: kid ? 3.2 : 1.9, col: kid ? '#ff5fa0' : '#2c3e50', ph: 0, cw: false }); peds.push(p); toast(dog ? '🐕 Собака вибігла на дорогу!' : '⚠ Пішохід вибіг на дорогу!', 'bad');
+  if (peds.some(p => p.wait)) return false;
+  const r = roadAhead(AHEAD + Math.random() * 25); if (!r) return false; const { ax, dir, idx, p: q } = r;
+  if (Math.abs((ax === 'v' ? S.x : S.y) - idx * B) >= (ax === 'v' ? rwV(idx) : rwH(idx))) return false;      /* гравець не на дорозі */
+  const half = ax === 'v' ? rwV(idx) : rwH(idx), right = (ax === 'v' ? dir : -dir), sd = Math.random() < .7 ? right : -right;      /* частіше з правого боку */
+  const at = lat => ax === 'v' ? [idx * B + lat, q] : [q, idx * B + lat], a = at(sd * (half + 1)), z = at(-sd * (half + 1));
+  if (segKind(...at(0)) || solidAt(...a) || tunHill(...a) || isWater(Math.floor(a[0] / B), Math.floor(a[1] / B))) return false;
+  peds.push(Object.assign({ x: a[0], y: a[1], tx: z[0], ty: z[1], ax, dir, wait: true }, dog ? { k: 3, sp: 3.5, col: '#8a5a2b', ph: 0, cw: false } : { k: 0, sp: 1.9, col: '#e67e22', ph: 0, cw: false }));
+  return true;
 }
 function spawnAmb() {
   const ax = Math.abs(Math.cos(S.h)) > .7 ? 'v' : 'h', dir = ax === 'v' ? Math.sign(Math.cos(S.h)) : Math.sign(Math.sin(S.h));
-  const p = (ax === 'v' ? S.y : S.x) - dir * 140, idx = Math.round((ax === 'v' ? S.x : S.y) / B), m = ((p % B) + B) % B;
+  const p = (ax === 'v' ? S.y : S.x) - dir * (BEHIND + 5), idx = Math.round((ax === 'v' ? S.x : S.y) / B), m = ((p % B) + B) % B;
   if (Math.min(m, B - m) < 30 || cars.some(c => c.amb)) return false;
   const L = idx * B, x = ax === 'v' ? L : p, y = ax === 'v' ? p : L, nx = dir > 0 ? Math.ceil(p / B) : Math.floor(p / B);
   cars.push({ ty: 8, w: 2.1, l: 5.6, col: [255, 255, 255], cv: 17, x, y, h: ax === 'v' ? (dir > 0 ? 0 : PI) : (dir > 0 ? PI / 2 : -PI / 2), v: 12, axis: ax, dir, L, ni: ax === 'v' ? idx : nx, nj: ax === 'v' ? nx : idx, mode: 'lane', plan: 's', go: false, wt: 0, amb: true });
@@ -485,11 +539,18 @@ function extra(dt, sp) {
   if (S.on) { S.fuel -= (.01 + (keys.ArrowUp ? .05 : 0) + S.rpm / 8000 * .02) * cr.cons * dt; if (S.fuel < 8 && S.fuel > 0 && can('lf', 40)) toast('Мало бензину! Шукай АЗС ⛽', 'bad'); if (S.fuel <= 0) { S.fuel = 0; S.on = false; toast('Бензин закінчився!', 'bad'); } }
   if (inStn(S.x, S.y) && sp < 1 && !S.on && S.fuel < cr.fuel) { S.fuel = Math.min(cr.fuel, S.fuel + 18 * dt); if (can('rf', 3)) toast('Заправляю авто...', 'ok'); }
   if (!EX && S.time > S.nextP) { S.nextP = S.time + 1.5; if (peds.length < 12) spawnPed(); }
-  if (!EX && S.time > S.nextJ) { S.nextJ = S.time + 18 + Math.random() * 15; jay(Math.random() < .35 ? 3 : 0); }
+  if (!EX && S.time > S.nextJ && sp > 8) S.nextJ = jay(Math.random() < .3 ? 3 : 0) ? S.time + 150 + Math.random() * 120 : S.time + 5;
   const me = PL();
   for (let i = peds.length - 1; i >= 0; i--) {
     const p = peds[i];
     if (p.hit) { p.ht -= dt; if (p.ht < 0) peds.splice(i, 1); continue; }
+    if (p.wait) {
+      const ax_ = p.x - S.x, ay_ = p.y - S.y, f_ = ax_ * fx + ay_ * fy, d_ = Math.hypot(ax_, ay_), along = p.ax === 'v' ? ay_ * p.dir : ax_ * p.dir, same = (p.ax === 'v' ? fy : fx) * p.dir > .8;
+      if (d_ > 340 || f_ < 0 && unseen(p.x, p.y)) { peds.splice(i, 1); continue; }
+      if (same && sp > 8 && along > 12 && along < Math.max(26, sp / 3.6 * 2.5) && Math.abs(p.ax === 'v' ? ax_ : ay_) < 16) { p.wait = false; toast(p.k === 3 ? '🐕 Собака вибігла на дорогу!' : '⚠ Пішохід вибіг на дорогу!', 'bad'); }
+      else if (same && along < 12 && along > -30) p.wait = 'stay';      /* вже запізно вибігати: залишається стояти */
+      continue;
+    }
     const dx = p.tx - p.x, dy = p.ty - p.y, dd = Math.hypot(dx, dy);
     if (dd < .3 || Math.hypot(p.x - S.x, p.y - S.y) > 260) { peds.splice(i, 1); continue; }
     p.x += dx / dd * p.sp * dt; p.y += dy / dd * p.sp * dt; p.ph += dt * p.sp * 4;
@@ -579,15 +640,19 @@ function bridgeNear() {
   for (let d = -3; d <= 3; d++) { const i = ci + d; if (!AVV(i)) continue; const dx = Math.abs(S.x - i * B), dy = Math.abs(S.y - (RJ + .5) * B); if (dx < 240 && dy < 240 && (!best || dx < best.dx)) best = { i, dx }; }
   return best;
 }
-function newAvCar(fill, br) {
+function newAvCar(br) {
   const AL = br ? [{ ax: 'v', idx: br.i, lat: 0 }] : avList(210); if (!AL.length) return;
   for (let t = 0; t < 12; t++) {
     const a = rnd_(AL), dir = Math.random() < .5 ? 1 : -1, along = a.ax === 'v' ? S.y : S.x;
-    const p = br ? RJ * B + 31 + Math.random() * (B - 62) : along + (Math.random() < .5 ? -1 : 1) * ((fill ? 55 : 120) + Math.random() * (fill ? 250 : 190)), m = ((p % B) + B) % B;
+    let p = along + (Math.random() < .5 ? -1 : 1) * (filling() ? 40 + Math.random() * 270 : BEHIND + Math.random() * 170);
+    if (br) {            /* міст: або на самому мосту (якщо його ще не видно), або на під'їзді з боку, куди авто їде до мосту */
+      const mid = (RJ + .5) * B;
+      p = Math.random() < .4 ? RJ * B + 31 + Math.random() * (B - 62) : mid - dir * (B / 2 + Math.random() * 190);
+    }
+    const m = ((p % B) + B) % B;
     if (Math.min(m, B - m) < 30) continue;
     const ln = Math.random() < .5 ? 0 : 1, Lc = laneOf(a.ax, dir, a.idx, ln), x = a.ax === 'v' ? Lc : p, y = a.ax === 'v' ? p : Lc;
-    const dd = Math.hypot(x - S.x, y - S.y); if (dd < (br ? 60 : 45)) continue;
-    if (fill && dd < 110 && (x - S.x) * Math.sin(S.h) + (y - S.y) * Math.cos(S.h) > 0) continue;      /* не «з нічого» просто перед носом */
+    if (!spawnOk(x, y)) continue;                            /* ніколи не «з нічого» на очах у гравця */
     if (cars.some(o => Math.hypot(o.x - x, o.y - y) < 10 || (Math.abs((a.ax === 'v' ? o.x : o.y) - Lc) < 2.4 && Math.abs((a.ax === 'v' ? o.y : o.x) - p) < (br ? 13 : 22)))) continue;
     const ty = TPICK[Math.random() * TPICK.length | 0], T = TY[ty], fastTy = isPass(ty);
     const agg = fastTy && Math.random() < (rushHour() ? .45 : isNight() ? .5 : .38);
@@ -598,21 +663,22 @@ function newAvCar(fill, br) {
   }
 }
 const jamGap = r => (r ? 18 : 38) + Math.random() * (r ? 35 : 55);
-function startJam(a, quiet_) {
+function startJam(a, quiet_, now) {
   const both = Math.random() < .45;
   S.jam = { ax: a.ax, idx: a.idx, dir: a.dir, dirs: both ? [a.dir, -a.dir] : [a.dir], until: S.time + 60 + Math.random() * 55 };
   const along = a.ax === 'v' ? S.y : S.x;
-  const crash = Math.random() < .4; let n = 0;
+  const crash = Math.random() < .2 && !cars.some(c => c.cr); let n = 0;
   for (const d2 of S.jam.dirs) {
     const hd = a.ax === 'v' ? (d2 > 0 ? 0 : PI) : (d2 > 0 ? PI / 2 : -PI / 2);
-    for (const ln of [0, 1]) for (let f = d2 === a.dir ? -80 : 15; f < (d2 === a.dir ? 240 : 230); f += 6.6 + Math.random() * 2.2) {
-      if (d2 === a.dir && Math.abs(f) < 9) continue; const pp = along + a.dir * f, m = ((pp % B) + B) % B; if (Math.min(m, B - m) < 24) continue;
+    /* під час гри затор «виростає» лише там, куди гравець ще не бачить; машини поруч самі пригальмовують (jamV) */
+    for (const ln of [0, 1]) for (let f = now ? (d2 === a.dir ? -80 : 15) : AHEAD + 2; f < (now ? 240 : 336); f += 6.6 + Math.random() * 2.2) {
+      if (now && d2 === a.dir && f > -22 && f < 45) continue; const pp = along + a.dir * f, m = ((pp % B) + B) % B; if (Math.min(m, B - m) < 24) continue;
       const L = laneOf(a.ax, d2, a.idx, ln), x = a.ax === 'v' ? L : pp, y = a.ax === 'v' ? pp : L;
       if (cars.some(o => Math.hypot(o.x - x, o.y - y) < 5.5) || cars.length > 130) continue;
       const ty = TPICK[Math.random() * TPICK.length | 0], c = mkCar(ty, x, y, hd, { col: rnd_(COLS), cv: TY[ty].v + Math.random() * 2, ln, plan: pick(), agg: Math.random() < .3, nosig: Math.random() < .3 }); c.v = 1; n++;
     }
   }
-  if (crash) { const pp = along + a.dir * 250, L = laneOf(a.ax, a.dir, a.idx, 1), m = ((pp % B) + B) % B; if (Math.min(m, B - m) > 24) { const x = a.ax === 'v' ? L : pp, y = a.ax === 'v' ? pp : L; mkCar(0, x, y, (a.ax === 'v' ? (a.dir > 0 ? 0 : PI) : (a.dir > 0 ? PI / 2 : -PI / 2)) + .4, { cr: true, crt: 70, ln: 1 }); mkCar(2, a.ax === 'v' ? x : x + a.dir * 6, a.ax === 'v' ? y + a.dir * 6 : y, (a.ax === 'v' ? (a.dir > 0 ? 0 : PI) : (a.dir > 0 ? PI / 2 : -PI / 2)) - .5, { cr: true, crt: 70, ln: 1 }); } }
+  if (crash) { const pp = along + a.dir * (now ? 200 : 290), L = laneOf(a.ax, a.dir, a.idx, 1), m = ((pp % B) + B) % B; if (Math.min(m, B - m) > 24) { const x = a.ax === 'v' ? L : pp, y = a.ax === 'v' ? pp : L; mkCar(0, x, y, (a.ax === 'v' ? (a.dir > 0 ? 0 : PI) : (a.dir > 0 ? PI / 2 : -PI / 2)) + .4, { cr: true, crt: 70, ln: 1 }); mkCar(2, a.ax === 'v' ? x : x + a.dir * 6, a.ax === 'v' ? y + a.dir * 6 : y, (a.ax === 'v' ? (a.dir > 0 ? 0 : PI) : (a.dir > 0 ? PI / 2 : -PI / 2)) - .5, { cr: true, crt: 70, ln: 1 }); } }
   if (!quiet_) { toast(crash ? '🚗🚗🚗 Затор: попереду ДТП у правій смузі! Тримай дистанцію' : both ? '🚗🚗🚗 Затор на проспекті в обидва боки! Тримай дистанцію, не «шашкуй»' : '🚗🚗🚗 Затор на проспекті! Тримай дистанцію, не «шашкуй»', 'bad'); S.jamN = (S.jamN || 0) + 1; if (S.jamN === 1 || Math.random() < .25) showQuiz('jam'); }
 }
 function jamStep(dt) {
@@ -651,7 +717,8 @@ function aiStep(c, dt, veh) {
   if (c.panic !== undefined) { if (c.panic > 0) c.panic -= dt; else if (c.stopFor > 0) { if (!c.warned) { c.warned = 1; toast('🛑 Авто попереду різко гальмує!', 'bad'); noise(.5, 1500, .14); } c.stopFor -= dt; c.v = Math.max(0, c.v - 7.5 * dt); c.brake = true; if (c.axis === 'v') c.y += c.dir * c.v * dt; else c.x += c.dir * c.v * dt; return; } else delete c.panic; } c.stk = c.v < .3 ? (c.stk || 0) + dt : 0;
   const fx = Math.sin(c.h), fy = Math.cos(c.h), rx = Math.cos(c.h), ry = -Math.sin(c.h);
   let lead = null, lf = 99; const gap = c.agg ? 1.6 : 3;
-  for (const o of veh) { if (o === c) continue; const dx = o.x - c.x, dy = o.y - c.y, f = dx * fx + dy * fy, r = dx * rx + dy * ry; if (o.player && f > 0 && f < 12 && Math.abs(r) < 2.4) blockP = true; if (f > 0 && f < 35 + c.v * 1.3 && Math.abs(r) < 2.4) { const d = Math.max(0, f - (c.l + o.l) / 2 - gap); vt = Math.min(vt, d * .9, Math.sqrt(9 * d) + (o.v || 0) * .8); if (f < lf) { lf = f; lead = o; } } }
+  for (const o of veh) { if (o === c || o.pass === c && S.time < o.passT || c.passAll > S.time && o.cr) continue; const dx = o.x - c.x, dy = o.y - c.y, f = dx * fx + dy * fy, r = dx * rx + dy * ry; if (o.player && f > 0 && f < 12 && Math.abs(r) < 2.4) blockP = true; if (f > 0 && f < 35 + c.v * 1.3 && Math.abs(r) < 2.4) { const d = Math.max(0, f - (c.l + o.l) / 2 - gap); vt = Math.min(vt, d * .9, Math.sqrt(9 * d) + (o.v || 0) * .8); if (f < lf) { lf = f; lead = o; } } }
+  if (c.hold > S.time) { vt = 0; c.v = 0; }
   if ((blockP || c.agg && lead && !lead.ped) && c.v < .3) { c.hk = (c.hk || 0) + dt; if (c.hk > (c.agg ? 1.4 : 3)) { c.hk = c.agg ? -2 - Math.random() * 3 : -4; honk(c.x, c.y); } } else c.hk = 0;
   if (onAv && !c.cyc && !c.amb && !c.sbus && !c.cr) laneAI(c, dt, veh, lead, lf, road);
   if (c.mode === 'lane') {
@@ -715,16 +782,25 @@ function update(dt) {
   wallHit();
   // ШІ
   let nav = avCount(); const acap = avCap();
-  for (let n = 0, cap = carCap(); n < 8 && cars.length - nav < cap; n++) newCar(cars.length < 12 && !S.started);
-  for (let n = 0; n < 6 && nav < acap; n++, nav++) newAvCar(nav < acap * .4);
+  if (!S.started) S.fillT = S.time + .6;
+  for (let n = 0, cap = carCap(); n < 8 && cars.length - nav < cap; n++) newCar();
+  for (let n = 0; n < 6 && nav < acap; n++, nav++) newAvCar();
   const bn = EX ? null : bridgeNear();                 /* на мосту завжди щільний рух */
-  if (bn) { let cnt = 0; for (const c of cars) if (c.mode === 'lane' && c.axis === 'v' && Math.abs(c.x - bn.i * B) < 12 && c.y > RJ * B + 20 && c.y < (RJ + 1) * B - 20) cnt++; for (let n = 0, want = rushHour() ? 26 : 18; n < 3 && cnt < want; n++, cnt++) newAvCar(false, bn); }
+  if (bn) { let cnt = 0; const mid = (RJ + .5) * B; for (const c of cars) if (c.mode === 'lane' && c.axis === 'v' && Math.abs(c.x - bn.i * B) < 12) { const k = (mid - c.y) * c.dir; if (k > -B / 2 + 20 && k < B / 2 + 190) cnt++; }     /* на мосту й на під'їздах до нього */
+    for (let n = 0, want = rushHour() ? 34 : 26; n < 3 && cnt < want && cars.length < 140; n++, cnt++) newAvCar(bn); }
   jamStep(dt);
   S.started = true;
   buildStatics();
   const veh = cars.concat([PL()], peds.filter(p => !p.hit).map(p => ({ x: p.x, y: p.y, l: .8, w: .6, ped: 1 })), STAT.filter(o => o.ob), TP);
-  for (let i = cars.length - 1; i >= 0; i--) { const c = cars[i]; aiStep(c, dt, veh); const dd_ = Math.hypot(c.x - S.x, c.y - S.y); if (c.crt < 0 || (dd_ > 340 && !c.ld) || (c.stk > 25 && dd_ > 60)) { if (c.twk && c.wr) c.wr.crt = -1; c.gone = true; cars.splice(i, 1); } }
-  for (let i = 0; i < cars.length; i++) for (let j = i + 1; j < cars.length; j++) { const a2 = cars[i], b2 = cars[j]; if (!a2.amb && !b2.amb && (!a2.cr || !b2.cr) && !a2.twk && !b2.twk && !a2.zo && !b2.zo && hit(a2, b2)) { crashCar(a2); crashCar(b2); burst((a2.x + b2.x) / 2, (a2.y + b2.y) / 2, 22); thud(); } }
+  for (const c of cars) aiStep(c, dt, veh);
+  for (let i = cars.length - 1; i >= 0; i--) {
+    const c = cars[i]; if (c.ld) continue;                       /* авто на платформі зникає лише разом з евакуатором */
+    const dx_ = c.x - S.x, dy_ = c.y - S.y, dd_ = Math.hypot(dx_, dy_), hid = unseen(c.x, c.y);
+    const leaving = !c.cr && !c.twk && hid && dd_ > 235 && dx_ * Math.sin(S.h) + dy_ * Math.cos(S.h) < 0 && dx_ * Math.sin(c.h) + dy_ * Math.cos(c.h) > 0;   /* позаду й віддаляється */
+    if (dd_ > 340 || leaving || hid && (c.crt < 0 || c.stk > 25)) { c.gone = true; cars.splice(i, 1); }
+  }
+  for (let i = cars.length - 1; i >= 0; i--) { const c = cars[i]; if (c.ld && !cars.some(t => t.twk && t.wr === c)) { c.gone = true; cars.splice(i, 1); } }
+  for (let i = 0; i < cars.length; i++) for (let j = i + 1; j < cars.length; j++) { const a2 = cars[i], b2 = cars[j]; if (!a2.amb && !b2.amb && (!a2.cr || !b2.cr) && !a2.zo && !b2.zo && !(a2.passAll > S.time) && !(b2.passAll > S.time) && hit(a2, b2)) aiContact(a2, b2); }
   const me = PL(), fx = Math.sin(S.h), fy = Math.cos(S.h), rx = Math.cos(S.h), ry = -Math.sin(S.h), avNow = !!avLane();
   for (const c of cars) {
     if (!c.zo && hit(me, c) && can('crash', 1.2)) {
@@ -1187,7 +1263,7 @@ function estate(i, j, mini) {
 const byMall = (i, j) => isMall(i - 1, j) || isMall(i + 1, j) || isMall(i, j - 1) || isMall(i, j + 1) || isMall(i - 1, j - 1) || isMall(i + 1, j - 1) || isMall(i - 1, j + 1) || isMall(i + 1, j + 1);
 
 /* ---------- рослини, ліхтарі, дрібниці ---------- */
-const leafC = v => S.season === 2 ? [[225, 233, 236], [240, 244, 246]][v % 2] : S.season === 1 ? [[196, 99, 26], [224, 147, 43], [168, 66, 26], [190, 160, 40]][v % 4] : [[48, 124, 52], [66, 148, 60], [40, 108, 48], [90, 150, 55]][v % 4];
+const leafC = (v0, v = Math.abs(v0 | 0)) => S.season === 2 ? [[225, 233, 236], [240, 244, 246]][v % 2] : S.season === 1 ? [[196, 99, 26], [224, 147, 43], [168, 66, 26], [190, 160, 40]][v % 4] : [[48, 124, 52], [66, 148, 60], [40, 108, 48], [90, 150, 55]][v % 4];
 function fir(x, y, s = 1) {
   box(x, y, 0, .3 * s, .3 * s, 0, 1.1 * s, [90, 62, 38]);
   const green = [28, 92 + (hs(x, y) * 25 | 0), 52];
@@ -1668,29 +1744,42 @@ function wallHit() {
 
 /* ---------- несподіванки на дорозі ---------- */
 let SUR = [];
-function surprise(kind) {
+function surprise(kind, demo) {                       /* demo — виклик із меню ситуацій одразу після телепорту */
   const ax = Math.abs(Math.cos(S.h)) > .7 ? 'v' : 'h', dir = ax === 'v' ? Math.sign(Math.cos(S.h)) : Math.sign(Math.sin(S.h)), idx = Math.round((ax === 'v' ? S.x : S.y) / B), L = laneOf(ax, dir, idx, isAv(ax, idx) && Math.abs((ax === 'v' ? S.x : S.y) - idx * B) < LDIV && kind !== 'door' ? 0 : 1), p = ax === 'v' ? S.y : S.x;
   if (Math.abs((ax === 'v' ? S.x : S.y) - L) > 3.2) return false;
   const at = (d, side) => { const q = p + dir * d, lat = L + (ax === 'v' ? dir : -dir) * side; return ax === 'v' ? [lat, q] : [q, lat]; };
   const hd = ax === 'v' ? (dir > 0 ? 0 : PI) : (dir > 0 ? PI / 2 : -PI / 2);
-  const d = Math.max(24, Math.abs(S.speed) / 3.6 * 2.6);
-  if (segKind(...at(d, 0)) === 'tunnel') return false;
   if (kind === 'door') {
-    const a = at(d + 4, 3.1); SUR.push({ k: 'door', x: a[0], y: a[1], h: hd, open: 0, t: 14, car: { x: a[0], y: a[1], h: hd, ty: 0, w: 1.8, l: 4.5, col: [60, 90, 170], brake: false, dmg: 0 } });
-    toast('🅿 Припаркована машина біля краю. Тримай боковий інтервал!', 'bad');
-  } else {
-    if (cars.some(c => Math.hypot(c.x - at(d, 0)[0], c.y - at(d, 0)[1]) < 14)) return false;
-    const a = at(Math.max(18, d * .75), 0), c = mkCar(0, a[0], a[1], hd, { cv: Math.max(7, Math.abs(S.speed) / 3.6), col: [235, 150, 30] }); c.v = c.cv; c.panic = 2.2; c.stopFor = 4.5;
+    /* припарковане авто стоїть біля краю заздалегідь, далеко попереду; дверцята відчиняються, коли під'їдеш */
+    if (SUR.length) return false;
+    const d = demo ? 48 : AHEAD + 6, q = p + dir * d, m = ((q % B) + B) % B, a = at(d, 3.1);
+    if (Math.min(m, B - m) < 30 || segKind(...at(d, 0)) || !demo && !clearSpot(a[0], a[1], 8)) return false;
+    SUR.push({ k: 'door', x: a[0], y: a[1], h: hd, open: 0, car: { x: a[0], y: a[1], h: hd, ty: 0, w: 1.8, l: 4.5, col: [60, 90, 170], brake: false, dmg: 0 } });
+    return true;
   }
-  return true;
+  if (demo) {                                           /* авто для демонстрації: гальмує, коли наздоженеш */
+    const a = at(26, 0), c = mkCar(0, a[0], a[1], hd, { cv: 6, col: [235, 150, 30], trap: true }); c.v = 3; return true;
+  }
+  /* різко гальмує тільки авто, яке вже давно їде перед тобою, — нових машин не створюємо */
+  const sp = Math.abs(S.speed) / 3.6, near = Math.max(22, sp * 2.2), fx = Math.sin(S.h), fy = Math.cos(S.h);
+  let best = null, bf = near + 45;
+  for (const c of cars) {
+    if (c.mode !== 'lane' || c.cr || c.twk || c.cyc || c.amb || c.sbus || c.jam || c.panic !== undefined || c.axis !== ax || c.dir !== dir || c.tL !== undefined || c.v < 4 || segKind(c.x, c.y) === 'tunnel') continue;
+    const dx = c.x - S.x, dy = c.y - S.y, f = dx * fx + dy * fy, r = dx * Math.cos(S.h) - dy * Math.sin(S.h), to = ax === 'v' ? (c.nj * B - c.y) * dir : (c.ni * B - c.x) * dir;
+    if (f > near && f < bf && Math.abs(r) < 1.8 && to > 40) { best = c; bf = f; }
+  }
+  if (!best) return false;
+  best.panic = .4; best.stopFor = 3.5; best.warned = 0; return true;
 }
 function surStep(dt, sp) {
-  if (!EX && !isMall(Math.floor(S.x / B), Math.floor(S.y / B)) && S.time > (S.nextSur || 35) && sp > 18 && onRoad(S.x, S.y)) S.nextSur = surprise(['door', 'brake'][Math.random() * 2 | 0]) ? S.time + 40 + Math.random() * 30 : S.time + 4;
+  if (!EX && !isMall(Math.floor(S.x / B), Math.floor(S.y / B)) && S.time > (S.nextSur || 35) && sp > 18 && onRoad(S.x, S.y)) S.nextSur = surprise(['door', 'brake'][Math.random() * 2 | 0]) ? S.time + 50 + Math.random() * 40 : S.time + 3;
+  for (const c of cars) if (c.trap && sp > 12 && Math.hypot(c.x - S.x, c.y - S.y) < Math.max(20, sp * .6)) { c.trap = false; c.panic = .3; c.stopFor = 4; }
   for (let n = SUR.length - 1; n >= 0; n--) {
-    const o = SUR[n]; o.t -= dt; if (o.t < 0 || Math.hypot(o.x - S.x, o.y - S.y) > 150) { SUR.splice(n, 1); continue; }
+    const o = SUR[n], dist = Math.hypot(o.x - S.x, o.y - S.y); if (dist > 340 || unseen(o.x, o.y) && (o.x - S.x) * Math.sin(S.h) + (o.y - S.y) * Math.cos(S.h) < 0) { SUR.splice(n, 1); continue; }
     {
-      const dist = Math.hypot(o.x - S.x, o.y - S.y);
-      if (dist < Math.max(16, sp * .55)) o.go = true;
+      if (!o.said && dist < 70) { o.said = true; toast('🅿 Припаркована машина біля краю. Тримай боковий інтервал!', 'bad'); }
+      const ahead = (o.x - S.x) * Math.sin(S.h) + (o.y - S.y) * Math.cos(S.h) > 4;
+      if (ahead && sp > 5 && dist < Math.max(20, sp * .6)) o.go = true;
       if (o.go && o.open < 1) { if (o.open === 0) toast('🚪 Відчиняються дверцята!', 'bad'); o.open = Math.min(1, o.open + dt * 2.2); }
       const s = Math.sin(o.h), c = Math.cos(o.h), hx = o.x - c * .92 + s * .6, hy = o.y + s * .92 + c * .6, a = o.open * 1.15;
       o.door = { x: hx - c * Math.sin(a) * .6 - s * Math.cos(a) * .6, y: hy + s * Math.sin(a) * .6 - c * Math.cos(a) * .6, h: o.h + a, w: .14, l: 1.2 };
@@ -1701,7 +1790,7 @@ function surStep(dt, sp) {
 }
 function surDraw(mini) {
   for (const o of SUR) {
-    { carItems(o.car, mini); if (o.door) { box(o.door.x, o.door.y, o.door.h, .12, 1.2, .35, 1.05, [90, 130, 215]); box(o.door.x, o.door.y, o.door.h, .08, 1, 1.05, 1.4, [150, 190, 215]); } }
+    if (Math.hypot(o.x - CX, o.y - CY) < (mini ? 150 : 260)) { carItems(o.car, mini); if (o.door) { box(o.door.x, o.door.y, o.door.h, .12, 1.2, .35, 1.05, [90, 130, 215]); box(o.door.x, o.door.y, o.door.h, .08, 1, 1.05, 1.4, [150, 190, 215]); } }
   }
 }
 
@@ -2602,7 +2691,7 @@ const quiet = (i, j) => clean(i, j) && !(hs(i, j, 50) > .9) && rule(i, j, 'v') !
 function tp(x, y, h) {
   S.tpN = (S.tpN || 0) + 1; SUR = []; S.nextSur = S.time + 35;
   Object.assign(S, { x, y, px: x, py: y, h, speed: 0, steer: 0, inZ: false, ent: null, minSp: 99, pol: null, started: false, ambSp: 0, tLane: 0, tSp: 0, sL: false, sR: false, haz: false, k0: segKind(x, y), dist: dist_(Math.floor(x / B), Math.floor(y / B)) });
-  S.nextAcc = S.time + 90; S.nextBrk = S.time + 80; S.nextPol = S.time + 110; S.nextAmb = S.time + 70; S.nextJ = S.time + 25;
+  S.nextTow = 0; S.nextAiCrash = S.time + 90; S.nextAcc = S.time + 150; S.nextBrk = S.time + 190; S.nextPol = S.time + 110; S.nextAmb = S.time + 70; S.nextJ = S.time + 60;
   cars.length = 0; S.jam = null; S.nextJam = S.time + 22; S.chk = 0; trams.length = 0; TP = []; peds.length = 0; birds.length = 0; walkers.length = 0; parts.length = 0;
   if (S.mode === 'manual') { S.gear = 0; S.hb = true; } else { S.ag = 'D'; S.hb = false; }
 }
@@ -2628,7 +2717,7 @@ function goSit(id) {
   EX = null; $('exam').hidden = true;
   const at = (pred, fn) => { const c = findCell(pred); if (!c) { toast('Поруч не знайдено такого місця', 'bad'); return false; } fn(c[0] * B, c[1] * B, c[0], c[1]); return true; };
   const north = (cx, y) => tp(cx + LN, y, 0);
-  if (id === 'avenue' || id === 'rush') { at((i, j) => AVV(i) && !AVH(j) && rule(i, j + 1, 'v') === 'light' && !isWater(i - 1, j) && !isWater(i, j) && ![-1, 0].some(a => [-1, 0, 1].some(b => hs(i + a, j + b, 8) > .88)), (cx, cy, i, j) => { tp(cx + LOUT, cy + 26, 0); if (id === 'rush') { setTime(205, 0); S.nextJam = S.time + 2; setTimeout(() => { if (!S.jam) startJam({ ax: 'v', idx: i, dir: 1 }); }, 300); } else { setTime(120, 0); toast('🛣 Проспект: 4 смуги. Ліва смуга — для обгону й лівого повороту, права — для руху й правого повороту'); } }); }
+  if (id === 'avenue' || id === 'rush') { at((i, j) => AVV(i) && !AVH(j) && rule(i, j + 1, 'v') === 'light' && !isWater(i - 1, j) && !isWater(i, j) && ![-1, 0].some(a => [-1, 0, 1].some(b => hs(i + a, j + b, 8) > .88)), (cx, cy, i, j) => { tp(cx + LOUT, cy + 26, 0); if (id === 'rush') { setTime(205, 0); S.nextJam = S.time + 2; startJam({ ax: 'v', idx: i, dir: 1 }, false, true); } else { setTime(120, 0); toast('🛣 Проспект: 4 смуги. Ліва смуга — для обгону й лівого повороту, права — для руху й правого повороту'); } }); }
   else if (id === 'par') startExam('par');
   else if (id === 'bay') startExam('bay');
   else if (id === 'round') at((i, j) => rule(i, j, 'v') === 'round' && clean(i, j) && clean(i, j - 1) && !(hs(i, j, 50) > .9) && !(hs(i, j - 1, 50) > .9), (cx, cy) => { north(cx, cy - 48); toast('Попереду коло: дай дорогу тим, хто вже на ньому'); });
@@ -2645,7 +2734,7 @@ function goSit(id) {
   else if (SKYSIT[id]) at((i, j) => dist_(i, j) === 'private' && !AVH(j) && quiet(i, j) && clean(i, j) && !(hs(j, 0, 30) > .72) && !dirtSeg(false, i, j) && !dirtSeg(false, i - 1, j) && !dirtSeg(true, i, j), (cx, cy) => { const q = SKYSIT[id]; if (id === 'dawn') tp(cx + 20, cy - LN, PI / 2); else if (id === 'sunset') tp(cx + 100, cy + LN, -PI / 2); else north(cx, cy + 22); setTime(q[0], q[1]); S.wet = q[2]; toast(q[3]); });
   else if (id === 'dirt') at((i, j) => dirtSeg(true, i, j), (cx, cy) => { north(cx, cy + SL + 3); setTime(70, 0); S.wet = 0; toast('🟤 Ґрунтовка: розженись і подивись у дзеркала або натисни F'); });
   else if (id.startsWith('mall')) at((i, j) => isMall(i, j) && mallType(i, j) === +id[4], (cx, cy, i, j) => goMall(i, j));
-  else if (id === 'door' || id === 'brake') at((i, j) => quiet(i, j) && quiet(i, j + 1) && !isMall(i, j) && !isWater(i, j), (cx, cy) => { north(cx, cy + 22); const n = S.tpN; setTimeout(() => { if (n === S.tpN && S.run) surprise(id); }, 1600); });
+  else if (id === 'door' || id === 'brake') at((i, j) => quiet(i, j) && quiet(i, j + 1) && !isMall(i, j) && !isWater(i, j), (cx, cy) => { north(cx, cy + 22); surprise(id, true); toast(id === 'door' ? '🚪 Попереду припаркована машина: тримай боковий інтервал' : '🛑 Їдь за помаранчевою машиною й тримай дистанцію'); });
   else if (id === 'sto') at((i, j) => hasSTO(i, j) && quiet(i, j), (cx, cy) => { tp(cx - LN, cy + 100, PI); toast('СТО праворуч: заїдь на синій майданчик і заглуши двигун'); });
   else if (id === 'gas') at((i, j) => hs(i, j, 7) > .82 && quiet(i, j), (cx, cy) => { tp(cx - LN, cy + 60, PI); toast('АЗС праворуч: заїдь і заглуши двигун'); });
   else if (id === 'center') { const high = (i, j) => dist_(i, j) === 'center' && !isMall(i, j) && !isWater(i, j) && !tunB(i, j) && !railB(i, j) && !(hs(i, j, 8) > .88) && hs(i, j, 137) <= .84; at((i, j) => high(i, j) && high(i - 1, j) && high(i, j + 1) && high(i - 1, j + 1) && quiet(i, j), (cx, cy) => { north(cx, cy + 20); toast('📍 ' + DN[id]); }); }
